@@ -2,6 +2,7 @@ export {
   buildHuggingfaceModelDefinition,
   discoverHuggingfaceModels,
   HUGGINGFACE_BASE_URL,
+  HUGGINGFACE_DYNAMIC_ROUTE_SUFFIXES,
   HUGGINGFACE_MODEL_CATALOG,
   HUGGINGFACE_POLICY_SUFFIXES,
   isHuggingfacePolicyLocked,

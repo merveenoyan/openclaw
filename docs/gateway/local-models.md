@@ -168,6 +168,17 @@ endpoint and model ID:
 }
 ```
 
+If you run `llama.cpp` as an OpenAI-compatible server, use a provider id such as
+`llama-cpp-local` and the exact model id your server exposes. A common rescue
+fallback target looks like this:
+
+```text
+/crestodian set rescue model llama-cpp-local/gemma-4-e2b-it
+/crestodian yes
+```
+
+That queues one explicit fallback candidate and does not expand route suffixes.
+
 If `api` is omitted on a custom provider with a `baseUrl`, OpenClaw defaults to
 `openai-completions`. Loopback endpoints such as `127.0.0.1` are trusted
 automatically; LAN, tailnet, and private DNS endpoints still need

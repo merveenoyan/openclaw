@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildHuggingfaceModelDefinition,
   discoverHuggingfaceModels,
+  HUGGINGFACE_DYNAMIC_ROUTE_SUFFIXES,
   HUGGINGFACE_MODEL_CATALOG,
   isHuggingfacePolicyLocked,
 } from "./api.js";
@@ -76,10 +77,50 @@ describe("huggingface models", () => {
     expect(timeoutSpy).toHaveBeenCalledWith(25_000);
   });
 
+  it("adds provider route variants from live discovery", async () => {
+    process.env.VITEST = "false";
+    process.env.NODE_ENV = "development";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              data: [
+                {
+                  id: "Qwen/Qwen3.5-9B",
+                  providers: [
+                    { provider: "together", status: "live", context_length: 262144 },
+                    { provider: "ovhcloud", status: "live", context_length: 262144 },
+                    { provider: "cold-provider", status: "staging" },
+                  ],
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+      ),
+    );
+
+    const models = await discoverHuggingfaceModels("hf_test_token");
+
+    expect(models.map((model) => model.id)).toEqual([
+      "Qwen/Qwen3.5-9B",
+      "Qwen/Qwen3.5-9B:preferred",
+      "Qwen/Qwen3.5-9B:fastest",
+      "Qwen/Qwen3.5-9B:cheapest",
+      "Qwen/Qwen3.5-9B:together",
+      "Qwen/Qwen3.5-9B:ovhcloud",
+    ]);
+    expect(models.find((model) => model.id === "Qwen/Qwen3.5-9B")?.reasoning).toBe(true);
+    expect(HUGGINGFACE_DYNAMIC_ROUTE_SUFFIXES).toContain("preferred");
+  });
+
   describe("isHuggingfacePolicyLocked", () => {
-    it("returns true for :cheapest and :fastest refs", () => {
+    it("returns true for built-in route policy refs", () => {
       expect(isHuggingfacePolicyLocked("huggingface/deepseek-ai/DeepSeek-R1:cheapest")).toBe(true);
       expect(isHuggingfacePolicyLocked("huggingface/deepseek-ai/DeepSeek-R1:fastest")).toBe(true);
+      expect(isHuggingfacePolicyLocked("huggingface/deepseek-ai/DeepSeek-R1:preferred")).toBe(true);
     });
 
     it("returns false for base ref and :provider refs", () => {

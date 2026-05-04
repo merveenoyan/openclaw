@@ -79,6 +79,24 @@ vi.mock("../config/config.js", () => ({
 }));
 
 vi.mock("../commands/models/shared.js", () => ({
+  applyDefaultModelFallbackUpdate: ({ cfg, modelRaw }: { cfg: TestConfig; modelRaw: string }) => ({
+    ...cfg,
+    agents: {
+      ...(cfg.agents as TestConfig | undefined),
+      defaults: {
+        ...(cfg.agents as { defaults?: TestConfig } | undefined)?.defaults,
+        model: {
+          ...((cfg.agents as { defaults?: { model?: TestConfig } } | undefined)?.defaults?.model ??
+            {}),
+          fallbacks: [
+            ...(((cfg.agents as { defaults?: { model?: { fallbacks?: string[] } } } | undefined)
+              ?.defaults?.model?.fallbacks as string[] | undefined) ?? []),
+            modelRaw,
+          ],
+        },
+      },
+    },
+  }),
   applyDefaultModelPrimaryUpdate: ({
     cfg,
     modelRaw,
@@ -100,6 +118,8 @@ vi.mock("../commands/models/shared.js", () => ({
 }));
 
 vi.mock("../config/model-input.js", () => ({
+  resolveAgentModelFallbackValues: (model?: string | { fallbacks?: string[] }) =>
+    typeof model === "object" && Array.isArray(model.fallbacks) ? model.fallbacks : [],
   resolveAgentModelPrimaryValue: (model?: string | { primary?: string }) =>
     typeof model === "string" ? model : model?.primary,
 }));
@@ -253,6 +273,84 @@ describe("Crestodian rescue message", () => {
       rescue: true,
       channel: "whatsapp",
       senderId: "user:owner",
+    });
+  });
+
+  it("queues and applies rescue model fallback writes through conversational approval", async () => {
+    const tempDir = await makeStateDir("rescue-model-");
+    vi.stubEnv("OPENCLAW_STATE_DIR", tempDir);
+
+    const cfg: OpenClawConfig = { crestodian: { rescue: { enabled: true } } };
+    await expect(
+      runRescue("/crestodian set rescue model huggingface/Qwen/Qwen3.5-9B", cfg),
+    ).resolves.toContain("Reply /crestodian yes to apply");
+    await expect(runRescue("/crestodian yes", cfg)).resolves.toContain(
+      "Rescue model fallback: huggingface/Qwen/Qwen3.5-9B:preferred, huggingface/Qwen/Qwen3.5-9B:fastest, huggingface/Qwen/Qwen3.5-9B:cheapest",
+    );
+
+    expect(mockConfig.currentConfig()).toMatchObject({
+      agents: {
+        defaults: {
+          model: {
+            fallbacks: [
+              "huggingface/Qwen/Qwen3.5-9B:preferred",
+              "huggingface/Qwen/Qwen3.5-9B:fastest",
+              "huggingface/Qwen/Qwen3.5-9B:cheapest",
+            ],
+          },
+        },
+      },
+    });
+    const auditPath = path.join(tempDir, "audit", "crestodian.jsonl");
+    const audit = JSON.parse((await fs.readFile(auditPath, "utf8")).trim());
+    expect(audit).toMatchObject({
+      operation: "config.setRescueModel",
+      details: {
+        rescue: true,
+        channel: "whatsapp",
+        senderId: "user:owner",
+        requestedModel: "huggingface/Qwen/Qwen3.5-9B",
+        configuredModels: [
+          "huggingface/Qwen/Qwen3.5-9B:preferred",
+          "huggingface/Qwen/Qwen3.5-9B:fastest",
+          "huggingface/Qwen/Qwen3.5-9B:cheapest",
+        ],
+      },
+    });
+  });
+
+  it("queues and applies explicit local rescue fallback without route expansion", async () => {
+    const tempDir = await makeStateDir("rescue-model-local-");
+    vi.stubEnv("OPENCLAW_STATE_DIR", tempDir);
+
+    const cfg: OpenClawConfig = { crestodian: { rescue: { enabled: true } } };
+    await expect(
+      runRescue("/crestodian set rescue model llama-cpp-local/gemma-4-e2b-it", cfg),
+    ).resolves.toContain("Reply /crestodian yes to apply");
+    await expect(runRescue("/crestodian yes", cfg)).resolves.toContain(
+      "Rescue model fallback: llama-cpp-local/gemma-4-e2b-it",
+    );
+
+    expect(mockConfig.currentConfig()).toMatchObject({
+      agents: {
+        defaults: {
+          model: {
+            fallbacks: ["llama-cpp-local/gemma-4-e2b-it"],
+          },
+        },
+      },
+    });
+    const auditPath = path.join(tempDir, "audit", "crestodian.jsonl");
+    const audit = JSON.parse((await fs.readFile(auditPath, "utf8")).trim());
+    expect(audit).toMatchObject({
+      operation: "config.setRescueModel",
+      details: {
+        rescue: true,
+        channel: "whatsapp",
+        senderId: "user:owner",
+        requestedModel: "llama-cpp-local/gemma-4-e2b-it",
+        configuredModels: ["llama-cpp-local/gemma-4-e2b-it"],
+      },
     });
   });
 

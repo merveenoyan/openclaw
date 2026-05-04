@@ -7,7 +7,8 @@ import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/text-runtim
 import { isHuggingfaceModelDiscoveryTestEnvironment } from "./model-discovery-env.js";
 
 export const HUGGINGFACE_BASE_URL = "https://router.huggingface.co/v1";
-export const HUGGINGFACE_POLICY_SUFFIXES = ["cheapest", "fastest"] as const;
+export const HUGGINGFACE_POLICY_SUFFIXES = ["preferred", "fastest", "cheapest"] as const;
+export const HUGGINGFACE_DYNAMIC_ROUTE_SUFFIXES = HUGGINGFACE_POLICY_SUFFIXES;
 export const HUGGINGFACE_DISCOVERY_TIMEOUT_MS = 30_000;
 
 const HUGGINGFACE_DEFAULT_COST = {
@@ -30,9 +31,14 @@ type HFModelEntry = {
     input_modalities?: string[];
   };
   providers?: Array<{
+    provider?: string;
+    id?: string;
+    name?: string;
+    status?: string;
     context_length?: number;
   }>;
 };
+type HFProviderEntry = NonNullable<HFModelEntry["providers"]>[number];
 
 type OpenAIListModelsResponse = {
   data?: HFModelEntry[];
@@ -75,6 +81,15 @@ export const HUGGINGFACE_MODEL_CATALOG: ModelDefinitionConfig[] = [
     maxTokens: 8192,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   },
+  {
+    id: "Qwen/Qwen3.5-9B",
+    name: "Qwen 3.5 9B",
+    reasoning: true,
+    input: ["text"],
+    contextWindow: 262144,
+    maxTokens: 8192,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  },
 ];
 
 export function isHuggingfacePolicyLocked(modelRef: string): boolean {
@@ -100,6 +115,7 @@ function isReasoningModelHeuristic(modelId: string): boolean {
   const lower = normalizeLowercaseStringOrEmpty(modelId);
   return (
     lower.includes("r1") ||
+    lower.includes("qwen3") ||
     lower.includes("reason") ||
     lower.includes("thinking") ||
     lower.includes("reasoner") ||
@@ -128,6 +144,80 @@ function displayNameFromApiEntry(entry: HFModelEntry, inferredName: string): str
     return `${entry.owned_by.trim()}/${base}`;
   }
   return inferredName;
+}
+
+function hasRouteSuffix(modelId: string): boolean {
+  return modelId.lastIndexOf(":") > modelId.lastIndexOf("/");
+}
+
+function normalizeProviderRouteSuffix(provider: HFProviderEntry): string | null {
+  const raw =
+    (typeof provider.provider === "string" && provider.provider.trim()) ||
+    (typeof provider.id === "string" && provider.id.trim()) ||
+    (typeof provider.name === "string" && provider.name.trim()) ||
+    "";
+  const suffix = normalizeLowercaseStringOrEmpty(raw);
+  return /^[a-z0-9][a-z0-9._-]*$/.test(suffix) ? suffix : null;
+}
+
+function isLiveProviderRoute(provider: HFProviderEntry): boolean {
+  const status = normalizeLowercaseStringOrEmpty(provider.status);
+  return !status || status === "live" || status === "available";
+}
+
+function routeVariantName(name: string, suffix: string): string {
+  if (suffix === "preferred") {
+    return `${name} (preferred route)`;
+  }
+  if (suffix === "fastest" || suffix === "cheapest") {
+    return `${name} (${suffix})`;
+  }
+  return `${name} (${suffix})`;
+}
+
+function buildRouteVariantModelDefinition(
+  base: ModelDefinitionConfig,
+  suffix: string,
+  contextWindow?: number,
+): ModelDefinitionConfig {
+  return {
+    ...base,
+    id: `${base.id}:${suffix}`,
+    name: routeVariantName(base.name, suffix),
+    contextWindow: contextWindow ?? base.contextWindow,
+  };
+}
+
+function appendRouteVariants(params: {
+  target: ModelDefinitionConfig[];
+  base: ModelDefinitionConfig;
+  providers: HFProviderEntry[];
+}) {
+  if (hasRouteSuffix(params.base.id)) {
+    return;
+  }
+
+  const seenSuffixes = new Set<string>();
+  for (const suffix of HUGGINGFACE_DYNAMIC_ROUTE_SUFFIXES) {
+    seenSuffixes.add(suffix);
+    params.target.push(buildRouteVariantModelDefinition(params.base, suffix));
+  }
+
+  for (const provider of params.providers ?? []) {
+    if (!isLiveProviderRoute(provider)) {
+      continue;
+    }
+    const suffix = normalizeProviderRouteSuffix(provider);
+    if (!suffix || seenSuffixes.has(suffix)) {
+      continue;
+    }
+    seenSuffixes.add(suffix);
+    const contextWindow =
+      typeof provider.context_length === "number" && provider.context_length > 0
+        ? provider.context_length
+        : undefined;
+    params.target.push(buildRouteVariantModelDefinition(params.base, suffix, contextWindow));
+  }
 }
 
 export async function discoverHuggingfaceModels(
@@ -182,7 +272,13 @@ export async function discoverHuggingfaceModels(
 
         const catalogEntry = catalogById.get(id);
         if (catalogEntry) {
-          models.push(buildHuggingfaceModelDefinition(catalogEntry));
+          const modelDefinition = buildHuggingfaceModelDefinition(catalogEntry);
+          models.push(modelDefinition);
+          appendRouteVariants({
+            target: models,
+            base: modelDefinition,
+            providers: Array.isArray(entry.providers) ? entry.providers : [],
+          });
           continue;
         }
 
@@ -195,7 +291,7 @@ export async function discoverHuggingfaceModels(
         const providerWithContext = providers.find(
           (provider) => typeof provider?.context_length === "number" && provider.context_length > 0,
         );
-        models.push({
+        const modelDefinition = {
           id,
           name,
           reasoning: inferred.reasoning,
@@ -203,6 +299,12 @@ export async function discoverHuggingfaceModels(
           cost: HUGGINGFACE_DEFAULT_COST,
           contextWindow: providerWithContext?.context_length ?? HUGGINGFACE_DEFAULT_CONTEXT_WINDOW,
           maxTokens: HUGGINGFACE_DEFAULT_MAX_TOKENS,
+        };
+        models.push(modelDefinition);
+        appendRouteVariants({
+          target: models,
+          base: modelDefinition,
+          providers,
         });
       }
 

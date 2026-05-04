@@ -124,6 +124,24 @@ vi.mock("../config/config.js", () => ({
 }));
 
 vi.mock("../commands/models/shared.js", () => ({
+  applyDefaultModelFallbackUpdate: ({ cfg, modelRaw }: { cfg: TestConfig; modelRaw: string }) => ({
+    ...cfg,
+    agents: {
+      ...(cfg.agents as TestConfig | undefined),
+      defaults: {
+        ...(cfg.agents as { defaults?: TestConfig } | undefined)?.defaults,
+        model: {
+          ...((cfg.agents as { defaults?: { model?: TestConfig } } | undefined)?.defaults?.model ??
+            {}),
+          fallbacks: [
+            ...(((cfg.agents as { defaults?: { model?: { fallbacks?: string[] } } } | undefined)
+              ?.defaults?.model?.fallbacks as string[] | undefined) ?? []),
+            modelRaw,
+          ],
+        },
+      },
+    },
+  }),
   applyDefaultModelPrimaryUpdate: ({
     cfg,
     modelRaw,
@@ -145,6 +163,8 @@ vi.mock("../commands/models/shared.js", () => ({
 }));
 
 vi.mock("../config/model-input.js", () => ({
+  resolveAgentModelFallbackValues: (model?: string | { fallbacks?: string[] }) =>
+    typeof model === "object" && Array.isArray(model.fallbacks) ? model.fallbacks : [],
   resolveAgentModelPrimaryValue: (model?: string | { primary?: string }) =>
     typeof model === "string" ? model : model?.primary,
 }));
@@ -167,6 +187,14 @@ describe("parseCrestodianOperation", () => {
     expect(parseCrestodianOperation("configure models openai/gpt-5.2")).toEqual({
       kind: "set-default-model",
       model: "openai/gpt-5.2",
+    });
+    expect(parseCrestodianOperation("set rescue model huggingface/Qwen/Qwen3.5-9B")).toEqual({
+      kind: "set-rescue-model",
+      model: "huggingface/Qwen/Qwen3.5-9B",
+    });
+    expect(parseCrestodianOperation("set rescue model llama-cpp-local/gemma-4-e2b-it")).toEqual({
+      kind: "set-rescue-model",
+      model: "llama-cpp-local/gemma-4-e2b-it",
     });
   });
 
@@ -358,6 +386,115 @@ describe("parseCrestodianOperation", () => {
         path: "gateway.auth.token",
         source: "env",
         provider: "default",
+      },
+    });
+  });
+
+  it("queues rescue model fallback writes for approval", async () => {
+    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "crestodian-rescue-model-"));
+    vi.stubEnv("OPENCLAW_STATE_DIR", tempDir);
+    const { runtime, lines } = createCrestodianTestRuntime();
+
+    const result = await executeCrestodianOperation(
+      { kind: "set-rescue-model", model: "huggingface/Qwen/Qwen3.5-9B" },
+      runtime,
+    );
+
+    expect(result).toMatchObject<CrestodianOperationResult>({
+      applied: false,
+      message: "Plan: add rescue model fallback huggingface/Qwen/Qwen3.5-9B. Say yes to apply.",
+    });
+    expect(lines.join("\n")).toContain("add rescue model fallback");
+    expect(mockConfig.currentConfig()).toEqual({});
+  });
+
+  it("applies rescue model fallback writes and records audit metadata", async () => {
+    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "crestodian-rescue-model-"));
+    vi.stubEnv("OPENCLAW_STATE_DIR", tempDir);
+    const { runtime, lines } = createCrestodianTestRuntime();
+
+    await expect(
+      executeCrestodianOperation(
+        { kind: "set-rescue-model", model: "huggingface/Qwen/Qwen3.5-9B" },
+        runtime,
+        {
+          approved: true,
+          auditDetails: { rescue: true, channel: "whatsapp" },
+        },
+      ),
+    ).resolves.toMatchObject({ applied: true });
+
+    expect(lines.join("\n")).toContain(
+      "Rescue model fallback: huggingface/Qwen/Qwen3.5-9B:preferred, huggingface/Qwen/Qwen3.5-9B:fastest, huggingface/Qwen/Qwen3.5-9B:cheapest",
+    );
+    expect(lines.join("\n")).toContain("[crestodian] done: config.setRescueModel");
+    expect(mockConfig.currentConfig()).toMatchObject({
+      agents: {
+        defaults: {
+          model: {
+            fallbacks: [
+              "huggingface/Qwen/Qwen3.5-9B:preferred",
+              "huggingface/Qwen/Qwen3.5-9B:fastest",
+              "huggingface/Qwen/Qwen3.5-9B:cheapest",
+            ],
+          },
+        },
+      },
+    });
+    const auditPath = path.join(tempDir, "audit", "crestodian.jsonl");
+    const audit = JSON.parse((await fs.readFile(auditPath, "utf8")).trim());
+    expect(audit).toMatchObject({
+      operation: "config.setRescueModel",
+      summary: "Added rescue model fallback huggingface/Qwen/Qwen3.5-9B",
+      details: {
+        rescue: true,
+        channel: "whatsapp",
+        requestedModel: "huggingface/Qwen/Qwen3.5-9B",
+        configuredModels: [
+          "huggingface/Qwen/Qwen3.5-9B:preferred",
+          "huggingface/Qwen/Qwen3.5-9B:fastest",
+          "huggingface/Qwen/Qwen3.5-9B:cheapest",
+        ],
+      },
+    });
+  });
+
+  it("keeps local rescue fallback refs explicit without route expansion", async () => {
+    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "crestodian-rescue-model-local-"));
+    vi.stubEnv("OPENCLAW_STATE_DIR", tempDir);
+    const { runtime, lines } = createCrestodianTestRuntime();
+
+    await expect(
+      executeCrestodianOperation(
+        { kind: "set-rescue-model", model: "llama-cpp-local/gemma-4-e2b-it" },
+        runtime,
+        {
+          approved: true,
+          auditDetails: { rescue: true, channel: "whatsapp" },
+        },
+      ),
+    ).resolves.toMatchObject({ applied: true });
+
+    expect(lines.join("\n")).toContain("Rescue model fallback: llama-cpp-local/gemma-4-e2b-it");
+    expect(mockConfig.currentConfig()).toMatchObject({
+      agents: {
+        defaults: {
+          model: {
+            fallbacks: ["llama-cpp-local/gemma-4-e2b-it"],
+          },
+        },
+      },
+    });
+    const auditPath = path.join(tempDir, "audit", "crestodian.jsonl");
+    const audit = JSON.parse((await fs.readFile(auditPath, "utf8")).trim());
+    expect(audit).toMatchObject({
+      operation: "config.setRescueModel",
+      summary: "Added rescue model fallback llama-cpp-local/gemma-4-e2b-it",
+      details: {
+        rescue: true,
+        channel: "whatsapp",
+        requestedModel: "llama-cpp-local/gemma-4-e2b-it",
+        configuredModels: ["llama-cpp-local/gemma-4-e2b-it"],
       },
     });
   });

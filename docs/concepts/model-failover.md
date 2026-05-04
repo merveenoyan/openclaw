@@ -220,6 +220,24 @@ Overloaded and rate-limit errors are handled more aggressively than billing cool
 
 When a run starts from the configured default primary, a cron job primary, an agent primary with explicit fallbacks, or an auto-selected fallback override, OpenClaw can walk the matching configured fallback chain. Agent primaries without explicit fallbacks and explicit user selections (for example `/model ollama/qwen3.5:27b`, the model picker, `sessions.patch`, or one-off CLI provider/model overrides) are strict: if that provider/model is unreachable or fails before producing a reply, OpenClaw reports the failure instead of answering from an unrelated fallback.
 
+Crestodian can queue a fallback without replacing the primary model:
+
+```text
+/crestodian set rescue model huggingface/Qwen/Qwen3.5-9B
+/crestodian yes
+```
+
+For Hugging Face Inference Providers, a bare rescue model expands into `:preferred`, `:fastest`, and `:cheapest` fallback entries. Route suffixes such as live provider ids from discovery can also be listed explicitly. This keeps the rescue path provider-fluid while still giving the fallback runner concrete candidates to try.
+
+For local `llama.cpp` routes, keep the provider/model ref explicit:
+
+```text
+/crestodian set rescue model llama-cpp-local/gemma-4-e2b-it
+/crestodian yes
+```
+
+Non-Hugging Face rescue refs are queued as provided and are not expanded into policy suffix variants.
+
 ### Candidate chain rules
 
 OpenClaw builds the candidate list from the currently requested `provider/model` plus configured fallbacks.

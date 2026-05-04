@@ -50,6 +50,8 @@ openclaw crestodian --message "models"
 openclaw crestodian --message "validate config"
 openclaw crestodian --message "setup workspace ~/Projects/work model openai/gpt-5.5" --yes
 openclaw crestodian --message "set default model openai/gpt-5.5" --yes
+openclaw crestodian --message "set rescue model huggingface/Qwen/Qwen3.5-9B" --yes
+openclaw crestodian --message "set rescue model llama-cpp-local/gemma-4-e2b-it" --yes
 openclaw onboard --modern
 ```
 
@@ -71,6 +73,8 @@ agents
 create agent work workspace ~/Projects/work
 models
 set default model openai/gpt-5.5
+set rescue model huggingface/Qwen/Qwen3.5-9B
+set rescue model llama-cpp-local/gemma-4-e2b-it
 plugins list
 plugins search slack
 plugin install clawhub:openclaw-codex-app-server

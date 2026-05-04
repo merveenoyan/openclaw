@@ -43,6 +43,7 @@ export type CrestodianOperation =
   | { kind: "audit" }
   | { kind: "create-agent"; agentId: string; workspace?: string; model?: string }
   | { kind: "open-tui"; agentId?: string; workspace?: string }
+  | { kind: "set-rescue-model"; model: string }
   | { kind: "set-default-model"; model: string };
 
 export type CrestodianOperationResult = {
@@ -88,6 +89,8 @@ export type CrestodianCommandDeps = {
 };
 
 const SET_MODEL_RE = /(?:set|configure|use)\s+(?:the\s+)?(?:default\s+)?model\s+(.+)/i;
+const SET_RESCUE_MODEL_RE =
+  /^(?:(?:set|configure|use|add)\s+(?:the\s+)?(?:rescue|fallback)\s+model|(?:rescue|fallback)\s+model)\s+(?<model>\S+)$/i;
 const CONFIGURE_MODELS_RE = /(?:set|configure|use)\s+models?\s+(?<model>\S+)/i;
 const CREATE_AGENT_RE =
   /(?:create|add|setup|set\s+up)\s+(?:(?:an?|new|my)\s+)?agent\s+(?<agent>[a-z0-9_-]+)/i;
@@ -113,6 +116,8 @@ const OPENAI_API_DEFAULT_MODEL_REF = `${DEFAULT_PROVIDER}/${DEFAULT_MODEL}`;
 const ANTHROPIC_API_DEFAULT_MODEL_REF = "anthropic/claude-opus-4-7";
 const CLAUDE_CLI_DEFAULT_MODEL_REF = "claude-cli/claude-opus-4-7";
 const CODEX_CLI_DEFAULT_MODEL_REF = "codex-cli/gpt-5.5";
+const HUGGINGFACE_PROVIDER_PREFIX = "huggingface/";
+const HUGGINGFACE_RESCUE_ROUTE_SUFFIXES = ["preferred", "fastest", "cheapest"] as const;
 
 export function parseCrestodianOperation(input: string): CrestodianOperation {
   const trimmed = input.trim();
@@ -233,6 +238,10 @@ export function parseCrestodianOperation(input: string): CrestodianOperation {
     return { kind: "agents" };
   }
   if (lower.includes("model")) {
+    const rescueMatch = trimmed.match(SET_RESCUE_MODEL_RE);
+    if (rescueMatch?.groups?.model) {
+      return { kind: "set-rescue-model", model: rescueMatch.groups.model.trim() };
+    }
     const match = trimmed.match(SET_MODEL_RE);
     const pluralMatch = trimmed.match(CONFIGURE_MODELS_RE);
     const model = match?.[1]?.trim() ?? pluralMatch?.groups?.model?.trim();
@@ -304,6 +313,7 @@ export function isPersistentCrestodianOperation(operation: CrestodianOperation):
     operation.kind === "plugin-install" ||
     operation.kind === "plugin-uninstall" ||
     operation.kind === "create-agent" ||
+    operation.kind === "set-rescue-model" ||
     operation.kind === "gateway-start" ||
     operation.kind === "gateway-stop" ||
     operation.kind === "gateway-restart"
@@ -328,6 +338,8 @@ export function describeCrestodianPersistentOperation(operation: CrestodianOpera
       return `uninstall plugin ${operation.pluginId}`;
     case "create-agent":
       return `create agent ${operation.agentId} with workspace ${formatCreateAgentWorkspace(operation.workspace)}`;
+    case "set-rescue-model":
+      return `add rescue model fallback ${operation.model}`;
     case "gateway-start":
       return "start the Gateway";
     case "gateway-stop":
@@ -360,6 +372,24 @@ function formatSetupPlanDescription(
   const workspace = shortenHomePath(resolveUserPath(operation.workspace ?? process.cwd()));
   const model = operation.model ? ` and default model ${operation.model}` : "";
   return `bootstrap OpenClaw setup for workspace ${workspace}${model}`;
+}
+
+function hasExplicitRouteSuffix(modelRef: string): boolean {
+  return modelRef.lastIndexOf(":") > modelRef.lastIndexOf("/");
+}
+
+function resolveRescueModelFallbacks(modelRef: string): string[] {
+  const trimmed = modelRef.trim();
+  if (!trimmed) {
+    return [];
+  }
+  if (
+    trimmed.toLowerCase().startsWith(HUGGINGFACE_PROVIDER_PREFIX) &&
+    !hasExplicitRouteSuffix(trimmed)
+  ) {
+    return HUGGINGFACE_RESCUE_ROUTE_SUFFIXES.map((suffix) => `${trimmed}:${suffix}`);
+  }
+  return [trimmed];
 }
 
 function chooseSetupModel(
@@ -1019,6 +1049,54 @@ export async function executeCrestodianOperation(
     runtime.log(`Updated ${result.path}`);
     runtime.log(`Default model: ${effectiveModel ?? operation.model}`);
     runtime.log("[crestodian] done: config.setDefaultModel");
+    return { applied: true };
+  }
+  if (operation.kind === "set-rescue-model") {
+    if (!opts.approved) {
+      const message = formatCrestodianPersistentPlan(operation);
+      runtime.log(message);
+      return { applied: false, message };
+    }
+    logQueued(runtime, "config.setRescueModel");
+    const { mutateConfigFile, readConfigFileSnapshot } = await loadConfigFileMutationHelpers();
+    const before = await readConfigFileSnapshot();
+    const { applyDefaultModelFallbackUpdate } = await import("../commands/models/shared.js");
+    const rescueFallbacks = resolveRescueModelFallbacks(operation.model);
+    const result = await mutateConfigFile({
+      base: "source",
+      mutate: (cfg) => {
+        let next = cfg;
+        for (const modelRaw of rescueFallbacks) {
+          next = applyDefaultModelFallbackUpdate({
+            cfg: next,
+            modelRaw,
+            field: "model",
+          });
+        }
+        Object.assign(cfg, next);
+      },
+    });
+    const after = await readConfigFileSnapshot();
+    const { resolveAgentModelFallbackValues } = await import("../config/model-input.js");
+    const effectiveFallbacks = resolveAgentModelFallbackValues(
+      result.nextConfig.agents?.defaults?.model,
+    );
+    await appendCrestodianAuditEntry({
+      operation: "config.setRescueModel",
+      summary: `Added rescue model fallback ${operation.model}`,
+      configPath: result.path,
+      configHashBefore: before.hash ?? result.previousHash,
+      configHashAfter: after.hash ?? null,
+      details: {
+        ...opts.auditDetails,
+        requestedModel: operation.model,
+        configuredModels: rescueFallbacks,
+        effectiveFallbacks,
+      },
+    });
+    runtime.log(`Updated ${result.path}`);
+    runtime.log(`Rescue model fallback: ${rescueFallbacks.join(", ")}`);
+    runtime.log("[crestodian] done: config.setRescueModel");
     return { applied: true };
   }
   return { applied: false };

@@ -234,6 +234,43 @@ export function applyDefaultModelPrimaryUpdate(params: {
   };
 }
 
+export function applyDefaultModelFallbackUpdate(params: {
+  cfg: OpenClawConfig;
+  modelRaw: string;
+  field: "model" | "imageModel";
+}): OpenClawConfig {
+  const resolved = resolveModelTarget({ raw: params.modelRaw, cfg: params.cfg });
+  const nextModels = {
+    ...params.cfg.agents?.defaults?.models,
+  } as Record<string, AgentModelEntryConfig>;
+  const key = upsertCanonicalModelConfigEntry(nextModels, resolved);
+
+  const defaults = params.cfg.agents?.defaults ?? {};
+  const existing = toAgentModelListLike(
+    (defaults as Record<string, unknown>)[params.field] as AgentModelConfig | undefined,
+  );
+  const existingFallbacks = Array.isArray(existing?.fallbacks) ? existing.fallbacks : [];
+  const existingFallbackKeys = resolveModelKeysFromEntries({
+    cfg: params.cfg,
+    entries: existingFallbacks,
+  });
+  const nextFallbacks = existingFallbackKeys.includes(key)
+    ? existingFallbacks
+    : [...existingFallbacks, key];
+
+  return {
+    ...params.cfg,
+    agents: {
+      ...params.cfg.agents,
+      defaults: {
+        ...defaults,
+        [params.field]: mergePrimaryFallbackConfig(existing, { fallbacks: nextFallbacks }),
+        models: nextModels,
+      },
+    },
+  };
+}
+
 export { modelKey };
 export { DEFAULT_MODEL, DEFAULT_PROVIDER };
 

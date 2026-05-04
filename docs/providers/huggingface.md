@@ -74,6 +74,7 @@ Model refs use the form `huggingface/<org>/<model>` (Hub-style IDs). The list be
 | ---------------------- | ----------------------------------- |
 | DeepSeek R1            | `deepseek-ai/DeepSeek-R1`           |
 | DeepSeek V3.2          | `deepseek-ai/DeepSeek-V3.2`         |
+| Qwen3.5 9B             | `Qwen/Qwen3.5-9B`                   |
 | Qwen3 8B               | `Qwen/Qwen3-8B`                     |
 | Qwen2.5 7B Instruct    | `Qwen/Qwen2.5-7B-Instruct`          |
 | Qwen3 32B              | `Qwen/Qwen3-32B`                    |
@@ -84,7 +85,7 @@ Model refs use the form `huggingface/<org>/<model>` (Hub-style IDs). The list be
 | Kimi K2.5              | `moonshotai/Kimi-K2.5`              |
 
 <Tip>
-You can append `:fastest` or `:cheapest` to any model id. Set your default order in [Inference Provider settings](https://hf.co/settings/inference-providers); see [Inference Providers](https://huggingface.co/docs/inference-providers) and **GET** `https://router.huggingface.co/v1/models` for the full list.
+You can append `:preferred`, `:fastest`, `:cheapest`, or a live provider route suffix such as `:ovhcloud` or `:together` to any model id. Set your default order in [Inference Provider settings](https://hf.co/settings/inference-providers); see [Inference Providers](https://huggingface.co/docs/inference-providers) and **GET** `https://router.huggingface.co/v1/models` for the full list.
 </Tip>
 
 ## Advanced configuration
@@ -120,11 +121,13 @@ You can append `:fastest` or `:cheapest` to any model id. Set your default order
     }
     ```
 
-    - **Policy suffixes:** OpenClaw's bundled Hugging Face docs and helpers currently treat these two suffixes as the built-in policy variants:
+    - **Route suffixes:** OpenClaw's bundled Hugging Face catalog expands discovered models with route variants:
+      - **`:preferred`** — your Hugging Face provider preference order.
       - **`:fastest`** — highest throughput.
       - **`:cheapest`** — lowest cost per output token.
+      - **`:provider-id`** — an explicit live provider route returned by `GET /v1/models`, for example `:ovhcloud` or `:together`.
 
-      You can add these as separate entries in `models.providers.huggingface.models` or set `model.primary` with the suffix. You can also set your default provider order in [Inference Provider settings](https://hf.co/settings/inference-providers) (no suffix = use that order).
+      You can add these as separate entries in `models.providers.huggingface.models` or set `model.primary` / `model.fallbacks` with the suffix. No suffix uses your provider order from [Inference Provider settings](https://hf.co/settings/inference-providers).
 
     - **Config merge:** Existing entries in `models.providers.huggingface.models` (e.g. in `models.json`) are kept when config is merged. So any custom `name`, `alias`, or model options you set there are preserved.
 
@@ -173,6 +176,37 @@ You can append `:fastest` or `:cheapest` to any model id. Set your default order
       },
     }
     ```
+  </Accordion>
+
+  <Accordion title="Config: Provider-fluid rescue fallback">
+    Use the base model as the abstract rescue target, then add route-specific siblings when you want OpenClaw to try alternate HF providers during model failover:
+
+    ```json5
+    {
+      agents: {
+        defaults: {
+          model: {
+            primary: "openai/gpt-5.5",
+            fallbacks: [
+              "huggingface/Qwen/Qwen3.5-9B:preferred",
+              "huggingface/Qwen/Qwen3.5-9B:fastest",
+              "huggingface/Qwen/Qwen3.5-9B:cheapest",
+            ],
+          },
+        },
+      },
+    }
+    ```
+
+    From a rescue channel, queue the fallback without replacing your normal primary:
+
+    ```text
+    /crestodian set rescue model huggingface/Qwen/Qwen3.5-9B
+    /crestodian yes
+    ```
+
+    A bare Hugging Face rescue model expands to `:preferred`, `:fastest`, and `:cheapest` fallback entries. Pass an explicit suffix such as `:ovhcloud` when you want exactly one route.
+
   </Accordion>
 
   <Accordion title="Config: DeepSeek + Llama + GPT-OSS with aliases">
